@@ -18,6 +18,8 @@ export interface ItemState {
   msEma: number | null;
   /** 速く正解した連続回数 */
   streak: number;
+  /** 入力式で連続正解した回数（L2→L3判定用。速度に依存しない。設計書 5.5） */
+  typedOkStreak?: number;
   /** 習熟段階 L0..L3 */
   level: 0 | 1 | 2 | 3;
   /** 数学の再出題用シード */
@@ -35,6 +37,7 @@ export const emptyState = (): ItemState => ({
   okDays: 0,
   msEma: null,
   streak: 0,
+  typedOkStreak: 0,
   level: 0,
   errSeed: null,
 });

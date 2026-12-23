@@ -1,11 +1,12 @@
 import { applyAnswer, clampAnswerMs, computeWeight, emptyState, timeSuspicious } from "../src/engine/scoring";
 import type { ItemState, QuestionMode } from "../src/engine/types";
-import { diffBook, makeDistractors, summarizeDiff, validateImportBook, type ExistingItem } from "./import";
+import { diffBook, makeDistractorIds, summarizeDiff, validateImportBook, type ExistingItem } from "./import";
 import { canTouchClaim } from "./claims";
 import { assertSafeTables, retentionPlan } from "./retention";
 import { decideRosterLink } from "./roster";
 import { deviceNameFromUA } from "./device";
 import { TERMS_VERSION, checkNickname, checkNotice, pseudonymId, toCsv } from "./account";
+import { readRankingFromCache, rebuildRankingCache } from "./ranking";
 export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
@@ -303,6 +304,7 @@ interface StateRow {
   ok_days: number;
   ms_ema: number | null;
   streak: number;
+  typed_ok_streak?: number;
   level: number;
   err_seed: number | null;
 }
@@ -319,6 +321,7 @@ function rowToState(r: StateRow | null): ItemState {
     okDays: r.ok_days,
     msEma: r.ms_ema,
     streak: r.streak,
+    typedOkStreak: r.typed_ok_streak ?? 0,
     level: (Math.min(3, Math.max(0, r.level)) as ItemState["level"]),
     errSeed: r.err_seed,
   };
@@ -366,7 +369,7 @@ async function applyEvents(env: Env, userId: string, events: EventRow[]): Promis
       const all: Array<StateRow & { item_id: string; dir: string }> = [];
       for (const part of chunk(itemIds, 40)) {
         const rows = await env.DB.prepare(
-          `SELECT item_id, dir, asked, correct, err, last_asked, last_wrong, last_ok_day, ok_days, ms_ema, streak, level, err_seed
+          `SELECT item_id, dir, asked, correct, err, last_asked, last_wrong, last_ok_day, ok_days, ms_ema, streak, typed_ok_streak, level, err_seed
              FROM item_state WHERE user_id = ? AND item_id IN (${part.map(() => "?").join(",")})`,
         )
           .bind(userId, ...part)
@@ -440,12 +443,13 @@ async function applyEvents(env: Env, userId: string, events: EventRow[]): Promis
   // 4) 書き込みはまとめて
   const stateStatements = [...touched.values()].map(({ itemId, dir, state, clientAt }) =>
     env.DB.prepare(
-      `INSERT INTO item_state (user_id,item_id,dir,asked,correct,err,last_asked,last_wrong,last_ok_day,ok_days,ms_ema,streak,level,err_seed,client_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO item_state (user_id,item_id,dir,asked,correct,err,last_asked,last_wrong,last_ok_day,ok_days,ms_ema,streak,typed_ok_streak,level,err_seed,client_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(user_id,item_id,dir) DO UPDATE SET
          asked=excluded.asked, correct=excluded.correct, err=excluded.err,
          last_asked=excluded.last_asked, last_wrong=excluded.last_wrong, last_ok_day=excluded.last_ok_day,
-         ok_days=excluded.ok_days, ms_ema=excluded.ms_ema, streak=excluded.streak, level=excluded.level,
+         ok_days=excluded.ok_days, ms_ema=excluded.ms_ema, streak=excluded.streak,
+         typed_ok_streak=excluded.typed_ok_streak, level=excluded.level,
          err_seed=excluded.err_seed, client_at=excluded.client_at`,
     ).bind(
       userId,
@@ -460,6 +464,7 @@ async function applyEvents(env: Env, userId: string, events: EventRow[]): Promis
       state.okDays,
       state.msEma,
       state.streak,
+      state.typedOkStreak ?? 0,
       state.level,
       state.errSeed,
       clientAt,
@@ -601,7 +606,11 @@ export default {
    * 毎日の保管期間の削除（11.7）。wrangler.jsonc の triggers.crons から呼ばれる。
    * 学習記録は消さない（worker/retention.ts の番人を通す）。
    */
-  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+  async scheduled(event: ScheduledController, env: Env): Promise<void> {
+    if (event.cron === "0 * * * *") {
+      await rebuildRankingCache(env.DB, ["week", "month"]);
+      return;
+    }
     const plan = retentionPlan(Date.now());
     assertSafeTables(plan);
     const stmts = plan.map((r) => env.DB.prepare(r.sql));
@@ -714,7 +723,7 @@ async function route(req: Request, env: Env, path: string): Promise<Response> {
       // 1回の応答は1MB以下にする。全項目×2方向をそのまま返すと最悪0.98MBになるので、
       // まだ一度も解いていない行（asked=0）は返さない。端末側の既定値と同じなので情報は落ちない。
       const rows = await env.DB.prepare(
-        "SELECT item_id, dir, asked, correct, err, last_asked, last_wrong, last_ok_day, ok_days, ms_ema, streak, level, err_seed FROM item_state WHERE user_id = ? AND asked > 0",
+        "SELECT item_id, dir, asked, correct, err, last_asked, last_wrong, last_ok_day, ok_days, ms_ema, streak, typed_ok_streak, level, err_seed FROM item_state WHERE user_id = ? AND asked > 0",
       )
         .bind(session.user.id)
         .all<Record<string, unknown>>();
@@ -735,6 +744,7 @@ async function route(req: Request, env: Env, path: string): Promise<Response> {
             r.streak,
             r.level,
             r.err_seed,
+            r.typed_ok_streak ?? 0,
           ] as Array<number | string | null>,
         };
       });
@@ -811,6 +821,7 @@ async function route(req: Request, env: Env, path: string): Promise<Response> {
           answer: r.answer,
           distractors: r.distractors ? JSON.parse(String(r.distractors)) : undefined,
           example: r.example ?? undefined,
+          gen: r.gen ?? undefined,
           reading: r.reading ?? undefined,
           sentence: r.sentence ?? undefined,
         })),
@@ -1493,10 +1504,17 @@ async function route(req: Request, env: Env, path: string): Promise<Response> {
       return json({ preview: true, summary });
     }
 
-    // commit: 英単語は選択肢を先に作る（M1: 出題時に計算しない）
+    // commit: 英単語は選択肢候補を項目IDの配列で先に作る（M1 / 6.2）
+    const itemIdOf = (it: { no?: number; uid?: string; prompt: string }) =>
+      it.no !== undefined ? `${book.id}:${it.no}` : `${book.id}:${it.uid ?? it.prompt}`;
     const prepared = book.items.map((it, i) => ({
       ...it,
-      distractors: it.distractors && it.distractors.length > 0 ? it.distractors : book.subject === "english" ? makeDistractors(book.items, i) : undefined,
+      distractors:
+        it.distractors && it.distractors.length > 0
+          ? it.distractors
+          : book.subject === "english"
+            ? makeDistractorIds(book.items, i, itemIdOf)
+            : undefined,
     }));
 
     // 教材の版を上げる（8.4）
@@ -1567,50 +1585,10 @@ async function route(req: Request, env: Env, path: string): Promise<Response> {
   if (path === "/api/ranking" && method === "GET") {
     if (!session) return fail("auth_required", "ログインが必要です", 401);
     if (!(await rateLimit(env, `ranking:${bucketOf(req, session)}`, 10, 60))) return fail("rate_limited", "回数が多すぎます", 429);
-    // 4.5: 週間・月間。1問以上解いた人の1人あたり平均で比べる（人数差の影響を除く）
-    const days = new URL(req.url).searchParams.get("period") === "month" ? 30 : 7;
-    const since = `date('now','-${days} day')`;
-    const classes = await env.DB.prepare(
-      `SELECT u.klass AS klass,
-              COUNT(*) AS people,
-              SUM(p.total) AS total
-         FROM (
-           SELECT user_id, SUM(cnt_ranked) AS total,
-                  SUM(cnt_self + cnt_choice + cnt_typed) AS answered
-             FROM daily_log WHERE date >= ${since} GROUP BY user_id
-         ) p
-         JOIN users u ON u.id = p.user_id
-        WHERE u.status='active' AND u.role='student' AND u.klass IS NOT NULL
-          AND p.answered > 0
-        GROUP BY u.klass`,
-    ).all<{ klass: string; people: number; total: number }>();
-    const personal = await env.DB.prepare(
-      `SELECT COALESCE(u.nickname, '参加者') AS nickname, SUM(d.cnt_ranked) AS total, u.id AS uid
-         FROM daily_log d JOIN users u ON u.id = d.user_id
-        WHERE u.rank_opt_in=1 AND u.status='active' AND d.date >= ${since}
-        GROUP BY u.id ORDER BY total DESC LIMIT 10`,
-    ).all<{ nickname: string; total: number; uid: string }>();
-    const all = await env.DB.prepare(
-      `SELECT u.id AS uid, SUM(d.cnt_ranked) AS total
-         FROM daily_log d JOIN users u ON u.id = d.user_id
-        WHERE u.rank_opt_in=1 AND u.status='active' AND d.date >= ${since}
-        GROUP BY u.id ORDER BY total DESC`,
-    ).all<{ uid: string; total: number }>();
-    const mine = await env.DB.prepare(
-      `SELECT COALESCE(SUM(cnt_ranked),0) AS total FROM daily_log WHERE user_id=? AND date >= ${since}`,
-    )
-      .bind(session.user.id)
-      .first<{ total: number }>();
-    const myIdx = all.results.findIndex((r) => r.uid === session.user.id);
-    return json({
-      period: days === 30 ? "month" : "week",
-      classRanking: classes.results
-        .filter((c) => Number(c.people) > 0)
-        .map((c) => ({ klass: c.klass, avg: Number(c.total) / Number(c.people), people: Number(c.people) }))
-        .sort((a, b) => b.avg - a.avg),
-      personal: personal.results.map((p) => ({ nickname: p.nickname, count: Number(p.total) })),
-      me: { rank: myIdx >= 0 ? myIdx + 1 : null, count: Number(mine?.total ?? 0) },
-    });
+    // 4.5 / 12.1: 1時間ごとの定期集計（ranking_cache）を読む。表示の都度 daily_log を全件走査しない
+    const period = new URL(req.url).searchParams.get("period") === "month" ? "month" : "week";
+    const data = await readRankingFromCache(env.DB, period, session.user.id);
+    return json(data);
   }
 
   // ── GET /api/audit ──

@@ -99,6 +99,41 @@ export function makeDistractors(items: ImportItem[], index: number, max = 64): s
 }
 
 /**
+ * 英単語の選択肢候補を「項目IDの配列」で作る（設計書 6.2）。
+ * 文言を修正しても候補側の表記が食い違わないよう、意味文字列ではなく項目IDを保存する。
+ */
+export function makeDistractorIds(
+  items: ImportItem[],
+  index: number,
+  idOf: (item: ImportItem, i: number) => string,
+  max = 64,
+): string[] {
+  const target = items[index];
+  const targetAnswer = meaningKey(target.answer);
+  const targetPrompt = target.prompt.toLowerCase();
+  const scored: Array<{ id: string; answer: string; score: number }> = [];
+  const seen = new Set<string>([targetAnswer]);
+
+  for (let i = 0; i < items.length; i++) {
+    if (i === index) continue;
+    const other = items[i];
+    const answer = normalizeMeaning(other.answer);
+    if (!answer || seen.has(meaningKey(other.answer))) continue;
+    seen.add(meaningKey(other.answer));
+
+    const prompt = other.prompt.toLowerCase();
+    const dist = levenshtein(targetPrompt, prompt);
+    let score = Math.max(0, 20 - dist * 2);
+    score += Math.max(0, 10 - Math.abs(prompt.length - targetPrompt.length) * 2);
+    if (target.pos && other.pos === target.pos) score += 8;
+    if (sharedPrefix(targetPrompt, prompt) >= 4) score += 20;
+    scored.push({ id: idOf(other, i), answer, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.answer.localeCompare(b.answer, "ja"));
+  return scored.slice(0, max).map((s) => s.id);
+}
+
+/**
  * 意味の比較用キー。送り仮名の違い（達成 / 達成する）を同じ語として扱う。
  * これを候補から外さないと、正解とほぼ同じ意味の選択肢が並んでしまう。
  */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffBook, levenshtein, makeDistractors, matchKey, summarizeDiff, validateImportBook } from "../worker/import";
+import { diffBook, levenshtein, makeDistractorIds, makeDistractors, matchKey, summarizeDiff, validateImportBook } from "../worker/import";
 
 describe("教材取込の検証（設計書 9.2）", () => {
   const base = {
@@ -97,6 +97,15 @@ describe("選択肢の事前生成（設計書 6.2 / M1）", () => {
   it("候補が足りなければあるだけ返す", () => {
     const d = makeDistractors([{ no: 1, prompt: "a", answer: "あ" }, { no: 2, prompt: "b", answer: "い" }], 0);
     expect(d).toEqual(["い"]);
+  });
+
+  it("makeDistractorIds は項目IDを類似度順で返し同義語を除外する", () => {
+    const ids = makeDistractorIds(items, 0, (it) => `eng:${it.no}`);
+    expect(ids).not.toContain("eng:1");
+    expect(ids).not.toContain("eng:4");
+    expect(ids).not.toContain("eng:5");
+    expect(ids.every((id) => id.startsWith("eng:"))).toBe(true);
+    expect(ids).toContain("eng:6");
   });
 });
 

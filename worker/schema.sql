@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS item_state (
   ok_days INTEGER NOT NULL DEFAULT 0,
   ms_ema REAL,
   streak INTEGER NOT NULL DEFAULT 0,
+  typed_ok_streak INTEGER NOT NULL DEFAULT 0,
   level INTEGER NOT NULL DEFAULT 0,
   err_seed INTEGER,
   client_at INTEGER,

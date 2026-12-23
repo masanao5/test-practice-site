@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyAnswer, computeWeight, modeForItem, normalizeReading, normalizeWord, parseNumberLoose } from "../src/engine/scoring";
-import { SetSession } from "../src/engine/session";
+import { applyAnswer, computeWeight, modeForItem, normalizeReading, normalizeWord, parseNumberLoose, pickWeightedByMode } from "../src/engine/scoring";
+import { buildChoices, SetSession } from "../src/engine/session";
 import { emptyState, ItemState } from "../src/engine/types";
 
 const NOW = Date.parse("2026-12-09T00:00:00Z");
@@ -314,3 +314,96 @@ describe("範囲の絞り込み（監査6回目・高1）", () => {
     expect(served.every((id) => Number(id) >= 126 && Number(id) <= 130)).toBe(true);
   });
 });
+
+describe("設計書第7版 ズレ修正の回帰テスト（Phase 1）", () => {
+  it("L0→L1 は初回の誤答でも進む（5.5: 正誤を問わない）", () => {
+    const wrong = applyAnswer({ state: emptyState(), mode: "choice", correct: false, ms: 3000, isRetry: false }, NOW);
+    expect(wrong.level).toBe(1);
+    const ignored = applyAnswer({ state: emptyState(), mode: "choice", correct: false, ms: 3000, isRetry: false, ignoreTime: true }, NOW);
+    expect(ignored.level).toBe(1);
+  });
+
+  it("L2→L3 は入力式で遅い正解が2回連続しても進む（5.5）", () => {
+    const base = state({ asked: 3, correct: 3, level: 2, typedOkStreak: 0, streak: 0 });
+    // FAST_MS.typed (4000ms) より遅い正解でも連続2回で L3 へ
+    const s1 = applyAnswer({ state: base, mode: "typed", correct: true, ms: 8500, isRetry: false }, NOW);
+    expect(s1.level).toBe(2);
+    expect(s1.typedOkStreak).toBe(1);
+    expect(s1.streak).toBe(0);
+    const s2 = applyAnswer({ state: s1, mode: "typed", correct: true, ms: 9000, isRetry: false }, NOW + 10000);
+    expect(s2.level).toBe(3);
+    expect(s2.typedOkStreak).toBe(2);
+    // 誤答でリセットされ1段階下がる
+    const s3 = applyAnswer({ state: s2, mode: "typed", correct: false, ms: 5000, isRetry: false }, NOW + 20000);
+    expect(s3.level).toBe(2);
+    expect(s3.typedOkStreak).toBe(0);
+  });
+
+  it("pickWeightedByMode は候補ごとの出題方式で重みを計算する（5.3）", () => {
+    const choiceSlow = {
+      item: { id: "c", prompt: "c", answer: "c" },
+      state: state({ asked: 2, level: 1, lastAsked: NOW - 2 * DAY, msEma: 4500 }),
+    };
+    const typedFast = {
+      item: { id: "t", prompt: "t", answer: "t" },
+      state: state({ asked: 2, level: 2, lastAsked: NOW - 2 * DAY, msEma: 3500, streak: 2 }),
+    };
+    // modeOf が候補ごとに choice / typed を返す
+    const res = pickWeightedByMode(
+      [choiceSlow, typedFast],
+      (st) => (st.level >= 2 ? "typed" : "choice"),
+      NOW,
+      null,
+      () => 0.1,
+    );
+    expect(res?.item.id).toBe("c");
+    expect(res?.weight).toBeCloseTo(computeWeight(choiceSlow.state, "choice", NOW), 6);
+  });
+
+  it("buildChoices は候補が5語未満なら4択に切り替える（6.2）", () => {
+    const res = buildChoices(
+      { id: "1", prompt: "a", answer: "正解", distractors: ["d1", "d2", "d3", "d4"] },
+      [],
+      () => 0.2,
+      6,
+    );
+    expect(res.length).toBe(4);
+    expect(res).toContain("正解");
+  });
+
+  it("buildChoices は上位候補を重み付きで多く選ぶ（6.2）", () => {
+    const distractors = Array.from({ length: 40 }, (_, i) => `cand-${i}`);
+    let seed = 12345;
+    const rng = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    let topHits = 0;
+    let tailHits = 0;
+    for (let i = 0; i < 400; i++) {
+      const choices = buildChoices({ id: "1", prompt: "a", answer: "正解", distractors }, [], rng, 6);
+      expect(choices.length).toBe(6);
+      if (choices.includes("cand-0")) topHits++;
+      if (choices.includes("cand-39")) tailHits++;
+    }
+    expect(topHits).toBeGreaterThan(tailHits * 2);
+  });
+
+  it("自作テスト4〜5件は choiceCount=4、6件以上は6（6.5）", () => {
+    const make = (n: number) =>
+      new SetSession({
+        size: n,
+        subject: "my",
+        candidates: Array.from({ length: n }, (_, i) => ({
+          item: { id: String(i + 1), prompt: `q${i + 1}`, answer: `a${i + 1}` },
+          state: emptyState(),
+        })),
+        nowMs: NOW,
+      });
+    expect(make(4).next()?.choiceCount).toBe(4);
+    expect(make(5).next()?.choiceCount).toBe(4);
+    expect(make(6).next()?.choiceCount).toBe(6);
+    expect(make(3).next()?.mode).toBe("typed");
+  });
+});
+

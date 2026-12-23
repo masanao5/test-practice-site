@@ -81,6 +81,29 @@ export function pickWeighted(
   return { ...pool[last], weight: weights[last] };
 }
 
+/** 候補それぞれの出題方式で重みを計算して抽出する（設計書 5.3 / 5.5） */
+export function pickWeightedByMode(
+  candidates: Array<{ item: Item; state: ItemState }>,
+  modeOf: (state: ItemState) => QuestionMode,
+  nowMs: number,
+  avoidId: string | null,
+  rng: () => number = Math.random,
+): { item: Item; state: ItemState; weight: number } | null {
+  const usable = candidates.filter((c) => c.item.id !== avoidId);
+  const pool = usable.length > 0 ? usable : candidates;
+  if (pool.length === 0) return null;
+
+  const weights = pool.map((c) => Math.max(1e-9, computeWeight(c.state, modeOf(c.state), nowMs)));
+  const total = weights.reduce((a, b) => a + b, 0);
+  let r = rng() * total;
+  for (let i = 0; i < pool.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return { ...pool[i], weight: weights[i] };
+  }
+  const last = pool.length - 1;
+  return { ...pool[last], weight: weights[last] };
+}
+
 export interface AnswerRecord {
   state: ItemState;
   mode: QuestionMode;
@@ -154,15 +177,17 @@ export function applyAnswer(rec: AnswerRecord, nowMs: number): ItemState {
   }
 
   // 5.7 総時間の整合が取れないときは、解答時間の項目（ms_ema・速さ・遅さ）だけを
-  // 破棄する。正誤・誤答・習熟段階（誤答で下がる）は記録する。
+  // 破棄する。正誤・誤答・習熟段階（初回はL1、誤答で下がる）は記録する。
   if (rec.ignoreTime) {
     if (!rec.correct) {
       s.err += 1;
       s.lastWrong = nowMs;
       s.streak = 0;
+      s.typedOkStreak = 0;
       s.okDays = 0;
       if (s.level > 1) s.level = (s.level - 1) as ItemState["level"];
     }
+    if (s.level === 0) s.level = 1 as ItemState["level"];
     s.lastAsked = nowMs;
     return s;
   }
@@ -184,20 +209,26 @@ export function applyAnswer(rec: AnswerRecord, nowMs: number): ItemState {
     } else {
       s.streak = 0;
     }
+    // 入力式の連続正解回数（速度を問わない。L2→L3判定用）
+    if (rec.mode === "typed") {
+      s.typedOkStreak = (s.typedOkStreak ?? 0) + 1;
+    }
     // L1→L2: 選択式で別の日に2回連続正解（5.5）
     if (rec.mode === "choice" && s.okDays >= 2 && s.level <= 1) s.level = 2 as ItemState["level"];
-    // L2→L3: 入力式で2回連続正解（日にちの条件は無い）
-    if (rec.mode === "typed" && s.streak >= 2 && s.level === 2) s.level = 3 as ItemState["level"];
-    if (s.level === 0) s.level = 1 as ItemState["level"];
+    // L2→L3: 入力式で2回連続正解（速度・日にちの条件は無い）
+    if (rec.mode === "typed" && (s.typedOkStreak ?? 0) >= 2 && s.level === 2) s.level = 3 as ItemState["level"];
   } else {
     s.err += 1;
     s.lastWrong = nowMs;
     s.streak = 0;
+    s.typedOkStreak = 0;
     // 誤答で「別の日の連続正解」も途切れる（5.5 の連続の意味）
     s.okDays = 0;
     if (s.level > 1) s.level = (s.level - 1) as ItemState["level"];
   }
 
+  // 5.5: L0→L1 は初回の出題後（正誤を問わない）
+  if (s.level === 0) s.level = 1 as ItemState["level"];
   s.lastAsked = nowMs;
   return s;
 }
@@ -237,21 +268,59 @@ export interface OrientedProblem {
   answerPool: string[];
 }
 
+/** 項目ID参照（`bookId:no` または `no`）を配列内の項目に解決する（設計書 6.2） */
+export function resolveItemRef(ref: string, byId: Map<string, Item>): Item | undefined {
+  const direct = byId.get(ref);
+  if (direct) return direct;
+  const idx = ref.lastIndexOf(":");
+  if (idx >= 0) return byId.get(ref.slice(idx + 1));
+  return undefined;
+}
+
+/** 設計書 6.2: 事前候補配列が項目ID参照なら指定側の文言へ解決する */
+function resolveDistractors(
+  refs: string[] | undefined,
+  byId: Map<string, Item>,
+  pick: (item: Item) => string,
+  keepLegacyStrings: boolean,
+): string[] | undefined {
+  if (!refs || refs.length === 0) return undefined;
+  const resolved: string[] = [];
+  let matchedAny = false;
+  for (const r of refs) {
+    const found = resolveItemRef(r, byId);
+    if (found) {
+      matchedAny = true;
+      resolved.push(pick(found));
+    } else if (keepLegacyStrings) {
+      resolved.push(r);
+    }
+  }
+  if (matchedAny) return resolved;
+  return keepLegacyStrings ? refs : undefined;
+}
+
 /**
- * 設計書 6.1 / 6.3: 出題の向きを反映する。
+ * 設計書 6.1 / 6.2 / 6.3: 出題の向きを反映する。
  * 英単語の「日→英」は日本語の意味を見せて英語を答える。
+ * 項目IDで保存された選択肢候補は、日→英でも英語の見出し語側に解決して使う。
  * 漢字の「書き→読み」は熟語を見せて読みを答える。
  */
 export function orientProblem(item: Item, subject: string, dir: "fwd" | "rev", all: Item[]): OrientedProblem {
+  const byId = new Map(all.map((i) => [i.id, i]));
   if (dir !== "rev" || (subject !== "english" && subject !== "kanji")) {
-    return { prompt: item.prompt, answer: item.answer, distractors: item.distractors, answerPool: all.map((i) => i.answer) };
+    const distractors = subject === "english"
+      ? resolveDistractors(item.distractors, byId, (i) => i.answer, true)
+      : item.distractors;
+    return { prompt: item.prompt, answer: item.answer, distractors, answerPool: all.map((i) => i.answer) };
   }
   if (subject === "english") {
-    // 逆方向の選択肢は英語の見出し語。意味の候補（distractors）は使えない
+    // 項目IDの候補があれば英語の見出し語へ解決する。旧来の意味文字列はそのまま使わない
+    const distractors = resolveDistractors(item.distractors, byId, (i) => i.prompt, false);
     return {
       prompt: item.answer,
       answer: item.prompt,
-      distractors: undefined,
+      distractors,
       answerPool: all.map((i) => i.prompt),
     };
   }

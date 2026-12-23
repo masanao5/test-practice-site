@@ -1,4 +1,4 @@
-import { applyAnswer, modeForItem, normalizeReading, orientProblem, pickWeighted, computeWeight } from "./scoring";
+import { applyAnswer, modeForItem, normalizeReading, orientProblem, pickWeightedByMode } from "./scoring";
 import { emptyState, Item, ItemState, QuestionMode } from "./types";
 import { genMath, mathChoices, newSeed, parseGen } from "./math";
 
@@ -28,6 +28,8 @@ export interface ServedProblem {
   /** 事前生成の候補（向きに合うときだけ入る） */
   distractors?: string[];
   mode: QuestionMode;
+  /** 選択肢の目標数（6択、または自作4〜5件・候補不足時の4択。6.2 / 6.5） */
+  choiceCount?: number;
   retry: boolean;
   index: number;
   /** 数学：この問題の乱数の種（解答の記録に含めて送る。6.4） */
@@ -157,7 +159,7 @@ export class SetSession {
     const pickPool = pool.length > 0 ? pool : [...this.candidates.values()];
     if (pickPool.length === 0) return null;
 
-    const picked = pickWeighted(pickPool, this.modeFor(pickPool[0].state), this.nowMs, this.lastId, this.rng);
+    const picked = pickWeightedByMode(pickPool, (st) => this.modeFor(st), this.nowMs, this.lastId, this.rng);
     if (!picked) return null;
 
     this.servedIds.add(picked.item.id);
@@ -232,6 +234,8 @@ export class SetSession {
       }
     }
     const o = orientProblem(item, this.subject, this.dir, this.allItems);
+    // 設計書 6.5: 自作テストで項目が6件未満（4〜5件）なら4択にする
+    const choiceCount = this.subject === "my" && this.allItems.length < 6 ? 4 : 6;
     return {
       item,
       prompt: o.prompt,
@@ -239,6 +243,7 @@ export class SetSession {
       answerPool: o.answerPool,
       distractors: o.distractors,
       mode,
+      choiceCount,
       retry,
       index,
     };
@@ -319,7 +324,7 @@ export class SetSession {
   }
 }
 
-/** 選択肢を作る。distractors から重みなしでシャッフルして5語選ぶ（設計書 6.2） */
+/** 選択肢を作る。候補の上位から重みつきで選び、6択で5語に満たなければ4択へ切り替える（設計書 6.2） */
 export function buildChoices(
   item: Item,
   allAnswers: string[],
@@ -327,9 +332,10 @@ export function buildChoices(
   count = 6,
 ): string[] {
   const answer = item.answer;
+  const answerKey = normalizeReading(answer);
   const pool = (item.distractors && item.distractors.length > 0 ? item.distractors : allAnswers)
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s !== answer);
+    .filter((s) => s.length > 0 && s !== answer && normalizeReading(s) !== answerKey);
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const p of pool) {
@@ -339,13 +345,29 @@ export function buildChoices(
     unique.push(p);
     if (unique.length >= 64) break;
   }
-  // Fisher-Yates
-  for (let i = unique.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [unique[i], unique[j]] = [unique[j], unique[i]];
+
+  // 設計書 6.2: 6択予定で候補が5語に満たなければ4択に切り替える
+  const effectiveCount = count === 6 && unique.length < 5 ? 4 : count;
+  const n = Math.min(Math.max(0, effectiveCount - 1), unique.length);
+
+  // 類似度順（先頭ほど上位）の重みつき非復元抽出
+  const weighted = unique.map((text, rank) => ({ text, weight: 1 / (1 + rank * 0.25) }));
+  const picked: string[] = [];
+  for (let k = 0; k < n && weighted.length > 0; k++) {
+    const total = weighted.reduce((acc, w) => acc + w.weight, 0);
+    let r = rng() * total;
+    let pickIdx = weighted.length - 1;
+    for (let i = 0; i < weighted.length; i++) {
+      r -= weighted[i].weight;
+      if (r <= 0) {
+        pickIdx = i;
+        break;
+      }
+    }
+    picked.push(weighted[pickIdx].text);
+    weighted.splice(pickIdx, 1);
   }
-  const n = Math.min(count - 1, unique.length);
-  const picked = unique.slice(0, n);
+
   const out = [answer, ...picked];
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));

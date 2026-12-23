@@ -33,9 +33,21 @@ describe("出題の向き（6.1 / 6.3）", () => {
     const o = orientProblem(en[0], "english", "rev", en);
     expect(o.prompt).toBe("達成する");
     expect(o.answer).toBe("achieve");
-    // 逆方向の選択肢は英語。意味の候補（distractors）は使わない
+    // 旧来の意味文字列は使わない
     expect(o.distractors).toBeUndefined();
     expect(o.answerPool).toEqual(["achieve", "ancient", "keen"]);
+  });
+
+  it("英単語の日→英でも項目IDの候補があれば英語の見出し語に解決する（6.2）", () => {
+    const withIds: Item[] = [
+      { id: "1", prompt: "achieve", answer: "達成する", distractors: ["eng:2", "eng:3"] },
+      { id: "2", prompt: "ancient", answer: "古代の" },
+      { id: "3", prompt: "keen", answer: "熱心な" },
+    ];
+    const o = orientProblem(withIds[0], "english", "rev", withIds);
+    expect(o.distractors).toEqual(["ancient", "keen"]);
+    const fwd = orientProblem(withIds[0], "english", "fwd", withIds);
+    expect(fwd.distractors).toEqual(["古代の", "熱心な"]);
   });
 
   it("漢字の読み→書きは読みを見せる（書き取り）", () => {

@@ -79,7 +79,8 @@ describe("時間の整合が取れない送信の状態更新（5.7）", () => {
     expect(s.correct).toBe(1);
     expect(s.msEma).toBeNull();
     expect(s.streak).toBe(0);
-    expect(s.level).toBe(0);
+    // 設計書 5.5: 初回の出題後は正誤・時間を問わず L0→L1 に進む
+    expect(s.level).toBe(1);
   });
 
   it("誤答は err と level に反映する（時間だけ捨てる）", () => {

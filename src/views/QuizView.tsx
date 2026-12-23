@@ -145,6 +145,8 @@ export function QuizView({ quiz, data, settings, starred, onToggleStar, onOpenSe
     return buildChoices(
       { id: problem.item.id, prompt: problem.prompt, answer: problem.answer, distractors: problem.distractors },
       problem.answerPool,
+      undefined,
+      problem.choiceCount ?? 6,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [problem?.item.id, problem?.mode, problem?.answer, problem?.seed, problem?.index]);

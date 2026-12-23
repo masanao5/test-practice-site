@@ -155,7 +155,7 @@ export function App() {
       if (res.progress && res.progress.length > 0) {
         mutate((d) => {
           for (const p of res.progress!) {
-            const [asked, correct, err, lastAsked, lastWrong, lastOkDay, okDays, msEma, streak, level, errSeed] = p.v;
+            const [asked, correct, err, lastAsked, lastWrong, lastOkDay, okDays, msEma, streak, level, errSeed, typedOkStreak] = p.v;
             const state: ProgressEntry = {
               asked: Number(asked),
               correct: Number(correct),
@@ -166,6 +166,7 @@ export function App() {
               okDays: Number(okDays),
               msEma: msEma === null ? null : Number(msEma),
               streak: Number(streak),
+              typedOkStreak: typedOkStreak == null ? 0 : Number(typedOkStreak),
               level: Math.min(3, Math.max(0, Number(level))) as ProgressEntry["level"],
               errSeed: errSeed === null ? null : Number(errSeed),
             };

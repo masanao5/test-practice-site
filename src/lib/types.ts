@@ -81,6 +81,8 @@ export interface ProgressEntry {
   okDays: number;
   msEma: number | null;
   streak: number;
+  /** 入力式で連続正解した回数（L2→L3判定用。設計書 5.5） */
+  typedOkStreak?: number;
   level: 0 | 1 | 2 | 3;
   errSeed: number | null;
   /** 最後に復習で正解した */
