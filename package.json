@@ -4,9 +4,9 @@
   "description": "",
   "main": "index.js",
  "scripts": {
-      "dev": "vite dev --port 5180",
-      "build": "npx void prepare && npm run build:gas && vite build",
-      "build:gas": "vite build --config vite.gas.config.mts",
+    "dev": "vite dev --port 5180",
+    "build": "npm run build:gas && vite build",
+    "build:gas": "vite build --config vite.gas.config.mts",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
