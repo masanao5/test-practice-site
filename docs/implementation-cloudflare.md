@@ -25,7 +25,7 @@
 ## 新規 DB と既存 DB の更新
 
 - 新しい D1 を作る場合は `worker/schema.sql` を適用します。
-- 既存 DB の更新は `worker/migrations/` の SQL を番号順に適用します。現在の追加分は `0001_init.sql` から `0008_choice_items.sql` までです。
+- 既存 DB の更新は `worker/migrations/` の SQL を番号順に適用します。現在の追加分は `0001_init.sql` から `0009_book_choice_count.sql` までです。
 - これらのマイグレーションはこのリポジトリで管理する SQL です。**対象 DB に適用済みのファイルを再適用しないでください。** `npm run deploy` の前に、本番 DB の現在のスキーマと次に適用すべきファイルを確認します。
 
 ローカル開発では:

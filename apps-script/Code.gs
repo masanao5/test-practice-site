@@ -19,17 +19,16 @@ function doGet() {
  */
 function call(path, request) {
   var appUrl = getAppUrl();
-  if (typeof path !== "string" || path.indexOf("/") !== 0 || path.indexOf("//") === 0 || /[\\\r\n]/.test(path)) {
-    throw new Error("中継できないAPIパスです");
-  }
-  var target = new URL(path, appUrl);
   if (
-    target.origin !== new URL(appUrl).origin ||
-    target.pathname.indexOf("/api/") !== 0 ||
-    target.hash
+    typeof path !== "string" ||
+    path.indexOf("/api/") !== 0 ||
+    path.indexOf("#") !== -1 ||
+    /[\\\r\n]/.test(path) ||
+    /(?:^|\/)\.\.(?:\/|\?|$)/.test(path)
   ) {
     throw new Error("中継できないAPIパスです");
   }
+  var target = appUrl + path.slice(1);
 
   if (!request || typeof request !== "object") {
     throw new Error("APIリクエストの形式が正しくありません");
@@ -62,7 +61,7 @@ function call(path, request) {
   var cookie = getSessionCookie(properties);
   if (cookie) headers.Cookie = cookie;
 
-  if (target.pathname === "/api/auth/school") {
+  if (path.split("?")[0] === "/api/auth/school") {
     if (method !== "POST") {
       throw new Error("学校アカウント認証はPOSTのみです");
     }
@@ -81,7 +80,7 @@ function call(path, request) {
   };
   if (body !== null && body !== undefined) options.payload = body;
 
-  var response = UrlFetchApp.fetch(target.toString(), options);
+  var response = UrlFetchApp.fetch(target, options);
   updateSessionCookies(properties, response);
   return {
     status: response.getResponseCode(),
@@ -94,28 +93,24 @@ function getAppUrl() {
   if (!configuredUrl) {
     throw new Error("スクリプトプロパティ APP_URL にサイトのHTTPS URLを設定してください");
   }
-  var parsed;
-  try {
-    parsed = new URL(configuredUrl);
-  } catch (error) {
+  // Apps Script の V8 には Web API の URL が無いため、文字列で検証する。
+  var text = String(configuredUrl).trim();
+  var match = text.match(
+    /^https:\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(\d{1,5}))?\/?$/
+  );
+  if (!match) {
     throw new Error("スクリプトプロパティ APP_URL のURLが正しくありません");
   }
-  if (
-    parsed.protocol !== "https:" ||
-    !parsed.host ||
-    parsed.username ||
-    parsed.password ||
-    (parsed.pathname !== "/" && parsed.pathname !== "") ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error("APP_URL にはHTTPSのサイトルートを設定してください");
+  var port = match[2];
+  if (port && (Number(port) < 1 || Number(port) > 65535)) {
+    throw new Error("スクリプトプロパティ APP_URL のURLが正しくありません");
   }
-  return parsed.origin + "/";
+  var origin = "https://" + match[1].toLowerCase() + (port ? ":" + port : "");
+  return origin + "/";
 }
 
 function inlineAssets(html, appUrl) {
-  var appOrigin = new URL(appUrl).origin;
+  var appOrigin = appUrl.replace(/\/$/, "");
   html = html.replace(/<link\b([^>]*)>/gi, function (tag, attributes) {
     var rel = getAttribute(attributes, "rel");
     if (rel && rel.toLowerCase() === "stylesheet") {
@@ -142,16 +137,28 @@ function inlineAssets(html, appUrl) {
 }
 
 function fetchAppAsset(assetPath, appUrl, appOrigin) {
-  var assetUrl;
-  try {
-    assetUrl = new URL(assetPath, appUrl);
-  } catch (error) {
+  if (
+    typeof assetPath !== "string" ||
+    !assetPath ||
+    /[\\\r\n]/.test(assetPath) ||
+    assetPath.indexOf("//") === 0
+  ) {
     throw new Error("画面に不正な資産URLがあります");
   }
-  if (assetUrl.protocol !== "https:" || assetUrl.origin !== appOrigin || assetUrl.username || assetUrl.password) {
+  var assetUrl;
+  if (/^https:\/\//.test(assetPath)) {
+    assetUrl = assetPath;
+  } else if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(assetPath)) {
+    throw new Error("画面に不正な資産URLがあります");
+  } else if (assetPath.charAt(0) === "/") {
+    assetUrl = appOrigin + assetPath;
+  } else {
+    assetUrl = appUrl + assetPath;
+  }
+  if (assetUrl.indexOf(appOrigin + "/") !== 0) {
     throw new Error("APP_URL と異なる配信元の資産は読み込めません");
   }
-  var response = UrlFetchApp.fetch(assetUrl.toString(), {
+  var response = UrlFetchApp.fetch(assetUrl, {
     followRedirects: false,
     muteHttpExceptions: true,
   });

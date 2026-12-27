@@ -1696,3 +1696,36 @@ design2.mjs 56項目 FAIL なし、単体129件、E2E 19項目 ALL PASS。§9-14
 - ローカルブラウザ（`tests/number-range-browser.mjs`）: 16項目 ALL PASSED。番号入力欄・範囲ヒント、51〜60で10項目に絞れること、サマリー表示、出題が51〜60の範囲内、開始>終了のエラーと開始不可、開始のみ指定、区切り選択で番号解除、全体で番号クリア、375px幅で横はみ出しなし・入力欄が画面内、JSエラー0を確認。
 - 既存の `tests/choices-browser.mjs`（対象教材を削除した状態から）9項目 ALL PASSED、`tests/choice-count-browser.mjs` 7項目 ALL PASSED。
 - 本番反映（2026-12-27）: Workerをデプロイ。本番配信JS `AppPage-BBxcFmS0.js` に「番号で指定」、GAS用 `/gas-app/` のバンドル `index-D6pEQ3Ok.js` に「番号で指定」・「選択肢の数」・`choiceCount` が含まれること、`/api/health` 200、GAS用CSS 200を確認。デプロイ用の一時APIトークンは削除し、verifyが401になることを確認した。GASの実画面は学校アカウント未使用のため未確認（`Code.gs` は変更なし、起動時に本番 `/gas-app/` を取得する構成）。
+
+## 53回目: 計画書 第7版との全章突合点検（2026-12-27）
+
+### 1. 実施したこと
+
+- 点検の基準をPDF「テスト等練習サイト 設計書 第7版」（26ページ）に固定し、`main` の `e4d11a4` 時点の実装（Worker API・認証・同期・出題エンジン・画面・GAS・スキーマ・マイグレーション・Cron・配信ヘッダー）を全章と突合した。
+- 結果を `docs/plan7-audit.md` に整理した。一致していた主要項目と、差分・未実装・計画外変更を D1〜D24 の表にした。
+- `docs/implementation-cloudflare.md` のマイグレーション範囲を `0001`〜`0009_book_choice_count.sql` に修正した。
+
+### 2. 主な差分
+
+- 高: `ranking_cache` が未使用で、`/api/ranking` が毎回 `daily_log` を全件集計している（1時間ごとの Cron 集計がない。4.5 / 8.2 / 12.1）。
+- 中: Valibot 未使用（手書き検証、未知フィールド無視）、30日無使用セッションのサーバ判定なし、Chromebook も Cookie セッションを発行して GAS が保持、Content-Type の必須検査なし、研究用エクスポートが `daily_log` / `item_state` も書き出し時に pid へ置換して出力、サーバ登録教材のオフライン保持（IndexedDB）なし。
+- 低: `sets` / `set_problems` / `device_sessions` テーブルなし、`claim/verify` を `email/verify` で代替、一部エンドポイントのレート制限差、`distractors` の形式と選択方法、再出題の打ち切り、時間整合の2秒余裕、書き込み型の1.2秒判定、次へボタンの0.8秒待ちなし、起動時0〜3秒分散なし、study_sec の定義、効果音の合成、ゲストへのログイン促し、計画外の追加機能・API。
+- 未検証: V5（40台同時起動）、V15（学校IDトークンの実測）、GAS実画面、V13、V14。
+
+### 3. 検証と注意
+
+- この回はドキュメントのみの変更で、コード・DB・本番配信物は変更していない。追加デプロイは不要。
+- 点検結果の詳細と優先度は `docs/plan7-audit.md` を参照。
+
+## 54回目: GAS Code.gs の URL 非対応修正（2026-12-27）
+
+### 1. 原因と修正
+
+- GAS のエラー「スクリプトプロパティ APP_URL のURLが正しくありません」（`Code.gs` 101行目）を調査した。Apps Script の V8 には Web API の `URL` が無く、`getAppUrl()` の `new URL(configuredUrl)` が `ReferenceError: URL is not defined` になり、catch の101行目に化けていた（公式の V8 runtime limitations で `URL` が利用不可であることを確認）。
+- `apps-script/Code.gs` から `new URL` を全廃した（5か所）。APP_URL は文字列の正規表現で検証し、中継パスと資産URLも文字列で検証する。`/api/auth/school` の判定はクエリを除いたパスで行う。
+
+### 2. 検証
+
+- `tests/gas-code.test.ts` を追加（7件）。`URL` を持たない vm サンドボックスで `Code.gs` を実行し、APP_URL の受理・拒否、doGet の HTML/CSS/JS インライン化、資産の同一配信元チェック、`/api/` 中継、学校認証の IDトークン付与、Cookie のユーザー単位保存を確認。
+- `npx vitest run tests/gas-code.test.ts` 7件 PASS、`npm test` 18ファイル207件 PASS、`npm run typecheck` 0エラー。
+- 未検証: 学校アカウントでの GAS 実画面。反映には GAS プロジェクトの `コード.gs` を最新の `apps-script/Code.gs` に差し替えて再デプロイが必要（Worker のデプロイは不要）。
